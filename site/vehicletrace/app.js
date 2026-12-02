@@ -76,7 +76,7 @@ function applySetupLink() {
   return true;
 }
 
-apiUrlInput.value = readStore('vehicleTraceApiUrl') || window.VEHICLETRACE_CONFIG?.apiUrl || '';
+apiUrlInput.value = window.VEHICLETRACE_CONFIG?.apiUrl || readStore('vehicleTraceApiUrl') || '';
 // An old saved localhost address must not override the hosted API on a public site.
 try {
   if (window.VEHICLETRACE_CONFIG?.apiUrl && !LOCAL_HOSTS.includes(location.hostname)
@@ -133,6 +133,12 @@ function checkApi() {
 
 async function runCheck(isCurrent) {
   await null; // lets checkApi record this request before any status is shown
+  if (!apiUrlInput.value.trim()) {
+    apiOnline = false;
+    clearTimeout(heartbeatTimer);
+    setApiStatus(false, 'Cloud API not configured', 'Deploy the VehicleTrace API and enter its public HTTPS address here.');
+    return false;
+  }
   let base;
   try {
     base = getApiBase();
