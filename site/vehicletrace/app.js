@@ -27,7 +27,6 @@ let selectedLiveTrackId = null;
 let liveTrackSignature = '';
 
 const LOCAL_HOSTS = ['localhost', '127.0.0.1', '::1', '[::1]'];
-const DEFAULT_API_URL = 'http://127.0.0.1:8010';
 
 // Storage can be blocked (private mode); the page must still work without it.
 function readStore(name) {
@@ -77,7 +76,7 @@ function applySetupLink() {
   return true;
 }
 
-apiUrlInput.value = readStore('vehicleTraceApiUrl') || window.VEHICLETRACE_CONFIG?.apiUrl || DEFAULT_API_URL;
+apiUrlInput.value = readStore('vehicleTraceApiUrl') || window.VEHICLETRACE_CONFIG?.apiUrl || '';
 // An old saved localhost address must not override the hosted API on a public site.
 try {
   if (window.VEHICLETRACE_CONFIG?.apiUrl && !LOCAL_HOSTS.includes(location.hostname)
