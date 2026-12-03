@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#0c1729" />
   <title>VehicleTrace AI · Vehicle sightings</title>
-  <link rel="stylesheet" href="styles.css?v=20261202-cloudapi" />
+  <link rel="stylesheet" href="styles.css?v=vehicletrace-always-check-20261201" />
 </head>
 <body>
   <header class="topbar">
@@ -25,17 +25,15 @@
 
     <section class="connection-row" aria-live="polite">
       <div><span id="apiLed" class="led"></span><div><b id="apiState">Inference API not connected</b><small id="apiHint">For this device, enter the public HTTPS address of the hosted Python API.</small></div></div>
-      <label class="api-url">Cloud API address<input id="apiUrl" type="url" value="" placeholder="https://your-api.example.com" autocomplete="url"><small class="api-help">Enter the public HTTPS address of the deployed VehicleTrace API. This page does not connect to a server on your device.</small></label>
-      <label class="api-url">API key <span class="optional">only if configured on the API</span><input id="apiKey" type="password" placeholder="Paste the API_ACCESS_TOKEN" autocomplete="current-password"><small class="api-help">Saved on this device after it connects. Do not save it on a shared computer.</small></label>
+      <label class="api-url">API address<input id="apiUrl" type="url" value="http://127.0.0.1:8010" placeholder="https://your-api.example.com" autocomplete="url"><small class="api-help">Local API: http://127.0.0.1:8010. For another device, use a public HTTPS API address.</small></label>
+      <label class="api-url">API key <span class="optional">only if configured on the API</span><input id="apiKey" type="password" placeholder="Paste the API_ACCESS_TOKEN" autocomplete="current-password"><small class="api-help">Kept for this browser tab. Use the same key on each device.</small></label>
       <button id="checkApiBtn" class="button button-dark" type="button">Check API</button>
-      <button id="copyLinkBtn" class="button button-light" type="button">Copy device link</button>
-      <button id="forgetKeyBtn" class="button button-light" type="button">Forget key</button>
     </section>
 
     <section class="primary-grid">
       <article class="panel live-panel" aria-labelledby="liveTitle">
         <div class="panel-head"><div><p class="panel-kicker">LIVE CAMERA · BROWSER PREVIEW</p><h2 id="liveTitle">Track a live view</h2></div><span class="pill pill-live"><i></i> LIVE MODE</span></div>
-        <p class="panel-copy">Start opens the camera on the device viewing this page, even if the inference API is offline. Connect the API above for live boxes and temporary IDs; select “Highlight box on camera” on a track to follow it visually.</p>
+        <p class="panel-copy">Start opens the camera on the device viewing this page, even if the inference API is offline. Connect the API above to add vehicle boxes and temporary IDs.</p>
         <div class="live-controls">
           <label>Camera or zone<input id="liveCameraId" type="text" value="North Gate" maxlength="80" /></label>
           <button id="startLiveBtn" class="button button-dark" type="button">Start live camera</button>
@@ -54,7 +52,7 @@
 
       <article class="panel clip-panel" aria-labelledby="clipTitle">
         <div class="panel-head"><div><p class="panel-kicker">STORED CLIP · FULL ANALYSIS</p><h2 id="clipTitle">Analyze a video</h2></div><span class="pill">YOLO + BYTETRACK</span></div>
-        <p class="panel-copy">Upload an MP4/MOV/AVI/MKV/WEBM clip. Review the annotated video and open “View vehicle details” on any track for its ID, type, approximate colour, camera, timestamps, frames seen, confidence, and evidence crop. Then search saved sightings below.</p>
+        <p class="panel-copy">Upload an MP4/MOV/AVI/MKV/WEBM clip. Review the annotated video and each vehicle’s temporary ID, type, approximate colour, camera, timestamps, frames seen, confidence, and evidence crop. Then search saved sightings below.</p>
         <form id="clipForm" class="clip-form">
           <label>Camera or zone<input id="clipCameraId" type="text" value="North Gate" maxlength="80" /></label>
           <label>Clip start time <span class="optional">optional</span><input id="clipStartTime" type="datetime-local" /></label>
@@ -94,7 +92,6 @@
 
     <footer class="disclosure"><b>PoC limits:</b> colour is approximate; detection can miss or misclassify vehicles. License plates are not read. IDs reset between clips and live sessions. Cross-camera re-identification and natural-language search are future work. The Netlify site serves this interface; Python inference runs separately on the API host.</footer>
   </main>
-  <script src="config.js?v=20261202-cloudapi" defer></script>
-  <script src="app.js?v=20261202-cloudapi" defer></script>
+  <script src="app.js?v=vehicletrace-always-check-20261201" defer></script>
 </body>
 </html>

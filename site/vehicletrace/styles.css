@@ -6,7 +6,3 @@
 
 .workspace-switch{margin-left:auto;margin-right:18px;color:#c8d8f4;text-decoration:none;font-size:11px;font-weight:700}.workspace-switch:hover{color:#fff}@media(max-width:650px){.workspace-switch{margin:0 8px;font-size:9px}}
 .api-help{display:block;max-width:340px;color:var(--muted);font-size:10px;font-weight:500;line-height:1.4}.connection-row #checkApiBtn{white-space:nowrap}@media(max-width:650px){.connection-row #checkApiBtn{width:100%}}
-
-.track-focus-button{display:inline-flex;align-items:center;min-height:30px;margin:0 0 8px;padding:0 9px;border:1px solid #c9d9f6;border-radius:6px;background:#f0f5ff;color:#285da9;font-size:9px;font-weight:700}.track-focus-button:hover,.track-focus-button[aria-pressed='true']{border-color:#e2b72f;background:#fff8dd;color:#705400}.track-focus-button:focus-visible,.track-details summary:focus-visible{outline:3px solid #7da5fc;outline-offset:2px}.track-details{margin-top:2px;border-top:1px solid #edf1f6;padding-top:6px}.track-details summary{width:fit-content;color:#4e6f9c;font-size:9px;font-weight:700;cursor:pointer}.track-details[open] summary{margin-bottom:7px}.track-card dl{padding-bottom:2px}
-
-.connection-row{flex-wrap:wrap}.connection-row .button{align-self:center}@media(max-width:650px){.connection-row .button{align-self:stretch;width:100%}}

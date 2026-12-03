@@ -15,9 +15,11 @@ from pathlib import Path
 from typing import Any
 
 import cv2
+import imageio_ffmpeg
+import subprocess
 import numpy as np
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.responses import JSONResponse
@@ -36,24 +38,7 @@ OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
 
 app = FastAPI(title="VehicleTrace AI API", version="0.2.0")
-
-
-def key_matches(header: str) -> bool:
-    expected = os.getenv("API_ACCESS_TOKEN", "").strip()
-    return not expected or hmac.compare_digest(header.encode(), f"Bearer {expected}".encode())
-
-
-@app.middleware("http")
-async def optional_api_key(request, call_next):
-    """Require a shared bearer key when API_ACCESS_TOKEN is configured."""
-    if request.method != "OPTIONS" and request.url.path != "/api/health":
-        if not key_matches(request.headers.get("authorization", "")):
-            return JSONResponse({"detail": "A valid API key is required."}, status_code=401)
-    return await call_next(request)
-
-
-# Added after the key check so CORS wraps it: browsers can then read 401 replies.
-origins = [origin.strip().rstrip("/") for origin in os.getenv("CORS_ORIGINS", "*").split(",") if origin.strip()]
+origins = [origin.strip() for origin in os.getenv("CORS_ORIGINS", "*").split(",") if origin.strip()]
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,
@@ -61,19 +46,21 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.middleware("http")
+async def optional_api_key(request, call_next):
+    """Require a shared bearer key when API_ACCESS_TOKEN is configured."""
+    expected = os.getenv("API_ACCESS_TOKEN", "").strip()
+    if expected and request.method != "OPTIONS":
+        supplied = request.headers.get("authorization", "")
+        if not hmac.compare_digest(supplied, f"Bearer {expected}"):
+            return JSONResponse({"detail": "A valid API key is required."}, status_code=401)
+    return await call_next(request)
+
 model: YOLO | None = None
 live_sessions: dict[str, dict[str, Any]] = {}
 live_sessions_lock = threading.Lock()
 inference_lock = threading.Lock()
-LIVE_IDLE_SECONDS = max(15, int(os.getenv("LIVE_IDLE_SECONDS", "45")))
-
-
-def drop_idle_sessions() -> None:
-    """Free abandoned sessions (closed tab, lost network). Call with live_sessions_lock held."""
-    now = time.monotonic()
-    for key, item in list(live_sessions.items()):
-        if not item["lock"].locked() and now - item["last_active"] > LIVE_IDLE_SECONDS:
-            del live_sessions[key]
 
 
 def db_connect() -> sqlite3.Connection:
@@ -210,10 +197,8 @@ def serialize_track(row: sqlite3.Row) -> dict[str, Any]:
 
 
 @app.get("/api/health")
-def health(request: Request) -> dict[str, Any]:
+def health() -> dict[str, Any]:
     return {
-        "auth_required": bool(os.getenv("API_ACCESS_TOKEN", "").strip()),
-        "auth_ok": key_matches(request.headers.get("authorization", "")),
         "status": "ready",
         "project": "VehicleTrace AI",
         "model": MODEL_NAME,
@@ -228,7 +213,6 @@ def create_live_session(camera_id: str = Form("Browser camera")) -> dict[str, An
     """Start one browser-camera tracking session with an isolated ByteTrack state."""
     camera_id = camera_id.strip()[:80] or "Browser camera"
     with live_sessions_lock:
-        drop_idle_sessions()
         if live_sessions:
             raise HTTPException(status_code=409, detail="A live camera session is already running on this API. Stop it before starting another.")
         session_id = str(uuid.uuid4())
@@ -244,7 +228,6 @@ def create_live_session(camera_id: str = Form("Browser camera")) -> dict[str, An
             "started_monotonic": time.monotonic(),
             "tracks": {},
             "lock": threading.Lock(),
-            "last_active": time.monotonic(),
         }
     return {
         "session_id": session_id,
@@ -264,8 +247,6 @@ def analyze_live_frame(session_id: str, frame: UploadFile = File(...)) -> dict[s
         raise HTTPException(status_code=404, detail="Live camera session not found.") from exc
     with live_sessions_lock:
         session = live_sessions.get(session_id)
-        if session is not None:
-            session["last_active"] = time.monotonic()
     if session is None:
         raise HTTPException(status_code=404, detail="Live camera session has ended.")
 
@@ -370,7 +351,6 @@ def analyze_live_frame(session_id: str, frame: UploadFile = File(...)) -> dict[s
                             "evidence_crop": crop_data_url(record["best_crop"]),
                         }
                     )
-        session["last_active"] = time.monotonic()
         return {
             "session_id": session_id,
             "camera_id": session["camera_id"],
@@ -438,7 +418,7 @@ def analyze_video(
         tracker_model = get_model()
         # Each request gets a new tracker state. IDs must never carry over between clips.
         if tracker_model.predictor is not None:
-            tracker_model.predictor.trackers = None
+            tracker_model.predictor.trackers = []
         track_records: dict[int, dict[str, Any]] = {}
         processed_frames = 0
 
@@ -516,6 +496,33 @@ def analyze_video(
         capture = None
         writer.release()
         writer = None
+
+                # Convert annotated video to H.264 for browser compatibility.
+        ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+        converted_path = OUTPUT_DIR / f"{job_id}-h264.mp4"
+
+        try:
+            subprocess.run(
+                [
+                    ffmpeg_exe,
+                    "-y",
+                    "-i", str(output_path),
+                    "-c:v", "libx264",
+                    "-pix_fmt", "yuv420p",
+                    "-movflags", "+faststart",
+                    str(converted_path),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            os.replace(converted_path, output_path)
+        except subprocess.CalledProcessError as exc:
+            converted_path.unlink(missing_ok=True)
+            raise HTTPException(
+                status_code=500,
+                detail=f"Could not convert annotated video to browser-compatible format: {exc.stderr[-1500:]}",
+            ) from exc
 
         original_filename = Path(file.filename or "video").name
         created_at = datetime.now().astimezone().isoformat(timespec="seconds")

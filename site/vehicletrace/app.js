@@ -19,77 +19,17 @@ let liveStream = null;
 let liveSessionId = null;
 let liveApiBase = '';
 let liveActive = false;
-let liveRun = 0;
-let liveFailures = 0;
 let liveTimer = null;
 let annotatedVideoObjectUrl = null;
-let selectedLiveTrackId = null;
-let liveTrackSignature = '';
 
-const LOCAL_HOSTS = ['localhost', '127.0.0.1', '::1', '[::1]'];
-
-// Storage can be blocked (private mode); the page must still work without it.
-function readStore(name) {
-  try { return localStorage.getItem(name) || ''; } catch { return ''; }
-}
-function writeStore(name, value) {
-  try { localStorage.setItem(name, value); } catch { /* kept for this visit only */ }
-}
-
-// Each key is saved against its API address, so it is never sent to another server.
-let savedKeys = {};
-try { savedKeys = JSON.parse(readStore('vehicleTraceApiKeys')) || {}; } catch { savedKeys = {}; }
-
-function normalizeBase(value) {
-  const parsed = new URL(String(value).trim());
-  if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('Use an HTTP or HTTPS API address.');
-  return parsed.toString().replace(/\/+$/, '');
-}
-
-function rememberConnection() {
-  try {
-    const base = normalizeBase(apiUrlInput.value);
-    writeStore('vehicleTraceApiUrl', base);
-    const key = apiKeyInput.value.trim();
-    if (key) savedKeys[base] = key; else delete savedKeys[base];
-    writeStore('vehicleTraceApiKeys', JSON.stringify(savedKeys));
-  } catch { /* invalid address: checkApi reports it */ }
-}
-
-function restoreKey() {
-  try { apiKeyInput.value = savedKeys[normalizeBase(apiUrlInput.value)] || ''; } catch { apiKeyInput.value = ''; }
-}
-
-// A device setup link looks like: page#api=https://...&key=...
-function applySetupLink() {
-  if (!location.hash.includes('api=')) return false;
-  const params = new URLSearchParams(location.hash.slice(1));
-  history.replaceState(null, '', location.pathname + location.search);
-  let base;
-  try { base = normalizeBase(params.get('api')); } catch { return false; }
-  const trusted = [readStore('vehicleTraceApiUrl'), window.VEHICLETRACE_CONFIG?.apiUrl]
-    .filter(Boolean).map(value => value.replace(/\/+$/, ''));
-  if (!trusted.includes(base) && !window.confirm(`Connect this device to ${base}?\nCamera frames and videos you analyze will be sent there. Continue only if you trust this link.`)) return false;
-  apiUrlInput.value = base;
-  apiKeyInput.value = params.get('key') || savedKeys[base] || '';
-  rememberConnection();
-  return true;
-}
-
-apiUrlInput.value = window.VEHICLETRACE_CONFIG?.apiUrl || readStore('vehicleTraceApiUrl') || '';
-// An old saved localhost address must not override the hosted API on a public site.
-try {
-  if (window.VEHICLETRACE_CONFIG?.apiUrl && !LOCAL_HOSTS.includes(location.hostname)
-      && LOCAL_HOSTS.includes(new URL(apiUrlInput.value).hostname)) apiUrlInput.value = window.VEHICLETRACE_CONFIG.apiUrl;
-} catch { /* checkApi reports an invalid address */ }
-restoreKey();
-applySetupLink();
+const savedApiUrl = localStorage.getItem('vehicleTraceApiUrl');
+if (savedApiUrl) apiUrlInput.value = savedApiUrl;
 
 function getApiBase() {
   const value = apiUrlInput.value.trim();
   const parsed = new URL(value);
   if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('Use an HTTP or HTTPS API address.');
-  return parsed.toString().replace(/\/+$/, '');
+  return parsed.toString().replace(/\/$/, '');
 }
 
 function setApiStatus(online, headline, detail) {
@@ -105,87 +45,42 @@ function apiFetch(url, options = {}) {
   return fetch(url, { ...options, headers });
 }
 
-// A sleeping free host can take about a minute to wake, so allow longer than that.
-const CHECK_TIMEOUT_MS = 75000;
-const HEARTBEAT_MS = 20000;
-let apiOnline = false;
-let heartbeatTimer = null;
-let failedChecks = 0;
-let checkInFlight = null;
-let checkInFlightId = '';
-
-function scheduleCheck(delay) {
-  clearTimeout(heartbeatTimer);
-  heartbeatTimer = setTimeout(() => { void checkApi(); }, delay);
-}
-
-// Callers share one request, so a slow wake-up is never restarted by the next heartbeat.
-function checkApi() {
-  const id = `${apiUrlInput.value.trim()}\n${apiKeyInput.value.trim()}`;
-  if (checkInFlight && checkInFlightId === id) return checkInFlight;
-  checkInFlightId = id;
-  const request = runCheck(() => checkInFlight === request).finally(() => {
-    if (checkInFlight === request) checkInFlight = null;
-  });
-  checkInFlight = request;
-  return request;
-}
-
-async function runCheck(isCurrent) {
-  await null; // lets checkApi record this request before any status is shown
-  if (!apiUrlInput.value.trim()) {
-    apiOnline = false;
-    clearTimeout(heartbeatTimer);
-    setApiStatus(false, 'Cloud API not configured', 'Deploy the VehicleTrace API and enter its public HTTPS address here.');
-    return false;
-  }
+async function checkApi() {
   let base;
   try {
     base = getApiBase();
+    localStorage.setItem('vehicleTraceApiUrl', base);
   } catch (error) {
-    apiOnline = false;
     setApiStatus(false, 'Invalid API address', error.message);
-    clearTimeout(heartbeatTimer);
     return false;
   }
-  clearTimeout(heartbeatTimer);
-  if (!apiOnline) setApiStatus(false, failedChecks ? 'Reconnecting…' : 'Connecting…', `${base} · a sleeping host can take about a minute to wake.`);
+  setApiStatus(false, 'Checking inference API…', base);
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), CHECK_TIMEOUT_MS);
+  const timeout = setTimeout(() => controller.abort(), 4500);
   try {
-    const response = await apiFetch(`${base}/api/health`, { signal: controller.signal, cache: 'no-store' });
+    const response = await apiFetch(`${base}/api/health`, { signal: controller.signal });
+    if (response.status === 401) throw new Error('API key rejected');
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const health = await response.json();
-    if (!isCurrent()) return false;
     const isVehicleTraceApi = health.project === 'VehicleTrace AI'
       && Array.isArray(health.vehicle_classes)
       && ['car', 'motorcycle', 'bus', 'truck'].every(type => health.vehicle_classes.includes(type));
     if (!isVehicleTraceApi) throw new Error('wrong API service');
-    if (health.auth_required && !health.auth_ok) throw new Error('API key rejected');
-    apiOnline = true;
-    failedChecks = 0;
-    rememberConnection();
     const modelState = health.model_loaded ? 'YOLO model loaded.' : 'YOLO weights load on first analysis.';
     setApiStatus(true, 'VehicleTrace API connected', `${health.model || 'YOLO'} · ByteTrack · live tracking, video analysis, and vehicle search ready · ${modelState}`);
-    scheduleCheck(HEARTBEAT_MS);
     return true;
   } catch (error) {
-    if (!isCurrent()) return false;
-    apiOnline = false;
-    failedChecks += 1;
-    const localApi = LOCAL_HOSTS.includes(new URL(base).hostname);
-    const rejected = error.message === 'API key rejected';
-    const detail = rejected
-      ? 'The server is reachable but the API key is missing or wrong. Paste the API_ACCESS_TOKEN from the server.'
+    const localApi = ['localhost', '127.0.0.1', '::1'].includes(new URL(base).hostname);
+    const detail = error.message === 'API key rejected'
+      ? 'The API rejected this key. Check it matches API_ACCESS_TOKEN on the server.'
       : error.message === 'wrong API service'
         ? 'This address responds, but it is not the VehicleTrace vehicle API. Run the matching api/main.py from the merged project.'
-      : localApi && !LOCAL_HOSTS.includes(location.hostname)
+      : error.name === 'AbortError'
+      ? 'The API did not respond in 4.5 seconds. The host may be asleep or overloaded.'
+      : localApi && !['localhost', '127.0.0.1', '::1'].includes(location.hostname)
         ? 'This is a public website, so localhost points to this phone/computer. Enter the public HTTPS URL of the separately hosted FastAPI service.'
-        : error.name === 'AbortError'
-          ? 'No reply yet. The host may still be waking up. Retrying automatically.'
-          : 'The API could not be reached. Retrying automatically. If this continues, check the server, HTTPS and CORS_ORIGINS.';
-    setApiStatus(false, rejected ? 'API key needed' : 'Inference API not connected', detail);
-    scheduleCheck(rejected ? 30000 : Math.min(30000, 2000 * 2 ** Math.min(failedChecks - 1, 4)));
+        : 'The API could not be reached. Check that it is running over HTTPS and allows this website origin in CORS.';
+    setApiStatus(false, 'Inference API not connected', detail);
     return false;
   } finally {
     clearTimeout(timeout);
@@ -208,7 +103,7 @@ function secondsLabel(value) {
   return [hours, minutes, seconds].map(part => String(part).padStart(2, '0')).join(':');
 }
 
-function renderTrackCards(container, tracks, emptyMessage = 'No vehicle tracks were found.', { live = false } = {}) {
+function renderTrackCards(container, tracks, emptyMessage = 'No vehicle tracks were found.') {
   container.replaceChildren();
   if (!tracks?.length) {
     container.classList.add('empty-grid');
@@ -246,23 +141,8 @@ function renderTrackCards(container, tracks, emptyMessage = 'No vehicle tracks w
     const vehicle = document.createElement('p');
     vehicle.className = 'vehicle-label';
     vehicle.textContent = `${track.colour || 'Unknown colour'} ${track.vehicle_type || 'vehicle'}`;
-    if (live) {
-      const focus = document.createElement('button');
-      focus.type = 'button';
-      focus.className = 'track-focus-button';
-      focus.textContent = selectedLiveTrackId === Number(track.track_id) ? 'Highlighted on camera' : 'Highlight box on camera';
-      focus.setAttribute('aria-pressed', String(selectedLiveTrackId === Number(track.track_id)));
-      focus.addEventListener('click', () => {
-        selectedLiveTrackId = Number(track.track_id);
-        drawDetections(window.latestVehicleFrame || {});
-        renderTrackCards(container, tracks, emptyMessage, { live: true });
-      });
-      content.append(top, vehicle, focus);
-    } else {
-      content.append(top, vehicle);
-    }
     const details = document.createElement('dl');
-    [[ 'Track ID', `#${track.track_id}` ], [ 'Vehicle', track.vehicle_type || 'Unknown' ], [ 'Colour estimate', track.colour || 'Unknown' ], [ 'Camera / zone', track.camera_id || '—' ], [ 'First seen', track.first_seen || secondsLabel(track.first_seconds) ], [ 'Last seen', track.last_seen || secondsLabel(track.last_seconds) ], [ 'Frames tracked', String(track.frames_seen ?? '—') ], [ 'Average confidence', `${Math.round((Number(track.average_confidence) || 0) * 100)}%` ], [ 'Source clip', track.filename || 'Live camera session' ]].forEach(([label, value]) => {
+    [[ 'Camera', track.camera_id || '—' ], [ 'First seen', track.first_seen || secondsLabel(track.first_seconds) ], [ 'Last seen', track.last_seen || secondsLabel(track.last_seconds) ], [ 'Frames', String(track.frames_seen ?? '—') ]].forEach(([label, value]) => {
       const row = document.createElement('div');
       const term = document.createElement('dt');
       term.textContent = label;
@@ -271,13 +151,7 @@ function renderTrackCards(container, tracks, emptyMessage = 'No vehicle tracks w
       row.append(term, description);
       details.append(row);
     });
-    const detailDisclosure = document.createElement('details');
-    detailDisclosure.className = 'track-details';
-    const summary = document.createElement('summary');
-    summary.textContent = 'Vehicle details (tap to collapse)';
-    detailDisclosure.open = true;
-    detailDisclosure.append(summary, details);
-    content.append(detailDisclosure);
+    content.append(top, vehicle, details);
     card.append(crop, content);
     container.append(card);
   });
@@ -290,7 +164,6 @@ async function blobFromCanvas(canvas) {
 }
 
 function drawDetections(data) {
-  window.latestVehicleFrame = data;
   const frameWidth = Number(data.frame_width);
   const frameHeight = Number(data.frame_height);
   const boxWidth = liveFrame.clientWidth;
@@ -316,11 +189,9 @@ function drawDetections(data) {
     const x2 = Math.max(x1, Math.min(frameWidth, rawX2));
     const y2 = Math.max(y1, Math.min(frameHeight, rawY2));
     if (x2 <= x1 || y2 <= y1) return;
-    const isSelected = item.track_id !== null && Number(item.track_id) === selectedLiveTrackId;
-    const label = `${item.vehicle_type}${item.track_id === null ? '' : ` #${item.track_id}`}${Number.isFinite(Number(item.confidence)) ? ` · ${Math.round(Number(item.confidence) * 100)}%` : ''}`;
-    context.strokeStyle = isSelected ? '#ffd34e' : '#42f5a1';
-    context.fillStyle = isSelected ? '#ffd34e' : '#42f5a1';
-    context.lineWidth = (isSelected ? 5 : 2.5) / scale;
+    const label = `${item.vehicle_type}${item.track_id === null ? '' : ` #${item.track_id}`}`;
+    context.strokeStyle = '#42f5a1';
+    context.fillStyle = '#42f5a1';
     context.strokeRect(x1, y1, x2 - x1, y2 - y1);
     const textWidth = context.measureText(label).width + 12 / scale;
     const labelHeight = 23 / scale;
@@ -331,45 +202,11 @@ function drawDetections(data) {
   });
 }
 
-function apiError(response, data, fallback) {
-  const error = new Error(data.detail || `${fallback} (${response.status}).`);
-  error.status = response.status;
-  return error;
-}
-
-function endSession(base, sessionId) {
-  return apiFetch(`${base}/api/live/sessions/${sessionId}`, { method: 'DELETE', keepalive: true }).catch(() => { /* the server expires idle sessions */ });
-}
-
-async function openSession(run) {
-  const body = new FormData();
-  body.append('camera_id', document.querySelector('#liveCameraId').value.trim() || 'Browser camera');
-  setStatus(liveStatus, 'Starting isolated YOLO + ByteTrack session… the first run may download model weights.', 'loading');
-  const base = liveApiBase;
-  const response = await apiFetch(`${base}/api/live/sessions`, { method: 'POST', body, signal: AbortSignal.timeout(120000) });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw apiError(response, data, 'Could not start session');
-  if (!liveActive || run !== liveRun) {
-    void endSession(base, data.session_id);
-    return false;
-  }
-  liveSessionId = data.session_id;
-  selectedLiveTrackId = null;
-  liveTrackSignature = '';
-  return true;
-}
-
-async function processLiveFrame(run) {
-  if (!liveActive || run !== liveRun) return;
-  const next = delay => { liveTimer = setTimeout(() => { void processLiveFrame(run); }, delay); };
+async function processLiveFrame() {
+  if (!liveActive || !liveSessionId) return;
   try {
-    if (!liveSessionId) {
-      if (!apiOnline && !await checkApi()) throw new Error('waiting for the API');
-      if (!liveActive || run !== liveRun) return;
-      if (!await openSession(run)) return;
-    }
     if (liveVideo.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !liveVideo.videoWidth) {
-      next(300);
+      liveTimer = setTimeout(processLiveFrame, 300);
       return;
     }
     const scale = Math.min(1, 640 / liveVideo.videoWidth);
@@ -382,17 +219,11 @@ async function processLiveFrame(run) {
     const blob = await blobFromCanvas(canvas);
     const body = new FormData();
     body.append('frame', blob, 'live-frame.jpg');
-    const response = await apiFetch(`${liveApiBase}/api/live/sessions/${liveSessionId}/frame`, { method: 'POST', body, signal: AbortSignal.timeout(60000) });
+    const response = await apiFetch(`${liveApiBase}/api/live/sessions/${liveSessionId}/frame`, { method: 'POST', body });
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw apiError(response, data, 'Live inference failed');
-    if (!liveActive || run !== liveRun) return;
-    liveFailures = 0;
+    if (!response.ok) throw new Error(data.detail || `Live inference returned ${response.status}.`);
     drawDetections(data);
-    const trackSignature = (data.tracks || []).map(track => `${track.track_id}:${track.vehicle_type}`).join('|');
-    if (trackSignature !== liveTrackSignature) {
-      liveTrackSignature = trackSignature;
-      renderTrackCards(liveTrackList, data.tracks || [], 'No vehicles detected in this view yet.', { live: true });
-    }
+    renderTrackCards(liveTrackList, data.tracks || [], 'No vehicles detected in this view yet.');
     liveTrackCount.textContent = String(data.tracks?.length || 0);
     const detections = data.detections?.length || 0;
     const liveMessage = detections
@@ -400,26 +231,19 @@ async function processLiveFrame(run) {
       : `No vehicle detected in this frame yet · ${data.tracks?.length || 0} temporary track${data.tracks?.length === 1 ? '' : 's'} saved. Keep the vehicle visible and in focus.`;
     setStatus(liveStatus, liveMessage, detections ? 'success' : '');
     document.querySelector('#liveFrameBadge').textContent = 'ANALYZING';
-    next(320);
+    liveTimer = setTimeout(processLiveFrame, 320);
   } catch (error) {
-    if (!liveActive || run !== liveRun) return;
-    liveFailures += 1;
-    if (error.status === 404) liveSessionId = null; // server restarted or session expired
-    else if (error.status !== 409) { apiOnline = false; void checkApi(); }
-    const reason = error.status === 401 ? 'enter the correct API key above'
-      : error.status === 409 ? 'another live session is using the API; it is freed when stopped or idle'
-        : error.message;
-    setStatus(liveStatus, `Reconnecting automatically: ${reason}. Choose Stop to cancel.`, 'warning');
-    document.querySelector('#liveFrameBadge').textContent = 'RECONNECTING';
-    next(Math.min(15000, 1000 * 2 ** Math.min(liveFailures - 1, 4)));
+    if (!liveActive) return;
+    setStatus(liveStatus, `Live analysis paused: ${error.message}. Stop and check the API connection.`, 'warning');
+    document.querySelector('#liveFrameBadge').textContent = 'PAUSED';
+    liveActive = false;
+    document.querySelector('#startLiveBtn').disabled = false;
+    document.querySelector('#stopLiveBtn').disabled = false;
   }
 }
 
 async function stopLive({ notify = true, message = 'Live camera stopped. Saved sightings remain searchable.' } = {}) {
   liveActive = false;
-  liveRun += 1;
-  selectedLiveTrackId = null;
-  liveTrackSignature = '';
   clearTimeout(liveTimer);
   if (liveStream) liveStream.getTracks().forEach(track => track.stop());
   liveStream = null;
@@ -435,7 +259,7 @@ async function stopLive({ notify = true, message = 'Live camera stopped. Saved s
   const base = liveApiBase;
   liveSessionId = null;
   if (notify && sessionId && base) {
-    await endSession(base, sessionId);
+    try { await apiFetch(`${base}/api/live/sessions/${sessionId}`, { method: 'DELETE', keepalive: true }); } catch { /* Session expires when the API restarts. */ }
   }
   setStatus(liveStatus, message);
 }
@@ -455,15 +279,28 @@ document.querySelector('#startLiveBtn').addEventListener('click', async () => {
       livePlaceholder.hidden = true;
     }
 
-    liveApiBase = getApiBase();
-    rememberConnection();
-    liveActive = true;
-    liveFailures = 0;
-    liveRun += 1;
     stopButton.disabled = false;
-    document.querySelector('#liveFrameBadge').textContent = 'CONNECTING';
-    setStatus(liveStatus, 'Camera is on. Connecting to the API; tracking starts by itself.', 'loading');
-    void processLiveFrame(liveRun);
+    if (!await checkApi()) {
+      document.querySelector('#liveFrameBadge').textContent = 'PREVIEW';
+      setStatus(liveStatus, 'Camera preview is on for this device. AI tracking is waiting for a reachable API; enter its HTTPS address above, choose Check API, then choose Start live camera again.', 'warning');
+      startButton.disabled = false;
+      return;
+    }
+
+    liveApiBase = getApiBase();
+    localStorage.setItem('vehicleTraceApiUrl', liveApiBase);
+    const body = new FormData();
+    body.append('camera_id', document.querySelector('#liveCameraId').value.trim() || 'Browser camera');
+    setStatus(liveStatus, 'Starting isolated YOLO + ByteTrack session… the first run may download model weights.', 'loading');
+    const response = await apiFetch(`${liveApiBase}/api/live/sessions`, { method: 'POST', body });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.detail || `Could not start session (${response.status}).`);
+    liveSessionId = data.session_id;
+    liveActive = true;
+    stopButton.disabled = false;
+    document.querySelector('#liveFrameBadge').textContent = 'ANALYZING';
+    setStatus(liveStatus, 'Live tracking is on. Frames are sent to the configured API until you stop the camera.', 'success');
+    processLiveFrame();
   } catch (error) {
     liveActive = false;
     liveSessionId = null;
@@ -494,6 +331,7 @@ document.querySelector('#clipForm').addEventListener('submit', async event => {
   clipResults.hidden = true;
   try {
     const base = getApiBase();
+    localStorage.setItem('vehicleTraceApiUrl', base);
     if (!await checkApi()) throw new Error('Connect a reachable VehicleTrace API above before analyzing the video.');
     const body = new FormData();
     body.append('file', file);
@@ -504,11 +342,13 @@ document.querySelector('#clipForm').addEventListener('submit', async event => {
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.detail || `Inference API returned ${response.status}.`);
     document.querySelector('#clipSummary').textContent = `${data.filename} · ${data.unique_clip_tracks} vehicle track${data.unique_clip_tracks === 1 ? '' : 's'} · ${data.frames_processed} frames · ${data.model} + ${data.tracker}`;
-    const annotatedResponse = await apiFetch(new URL(data.annotated_video_url, base).toString());
-    if (!annotatedResponse.ok) throw new Error(`Could not load the annotated clip (HTTP ${annotatedResponse.status}).`);
-    if (annotatedVideoObjectUrl) URL.revokeObjectURL(annotatedVideoObjectUrl);
-    annotatedVideoObjectUrl = URL.createObjectURL(await annotatedResponse.blob());
-    document.querySelector('#annotatedVideo').src = annotatedVideoObjectUrl;
+    if (annotatedVideoObjectUrl) {
+      URL.revokeObjectURL(annotatedVideoObjectUrl);
+      annotatedVideoObjectUrl = null;
+    }
+    
+    const videoUrl = new URL(data.annotated_video_url, base).toString();
+    document.querySelector('#annotatedVideo').src = videoUrl;
     document.querySelector('#annotatedVideo').load();
     document.querySelector('#clipPrivacy').textContent = data.privacy_note;
     renderTrackCards(document.querySelector('#clipTrackList'), data.tracks, 'No vehicle tracks were found in this clip.');
@@ -516,7 +356,10 @@ document.querySelector('#clipForm').addEventListener('submit', async event => {
     setStatus(clipStatus, 'Analysis complete. Sightings were saved to the API search index.', 'success');
     await checkApi();
   } catch (error) {
-    setStatus(clipStatus, `Could not analyze this clip: ${error.message}. Start the API and check its address/CORS settings.`, 'warning');
+    console.error('VIDEO ANALYSIS ERROR:', error);
+    console.error('Error name:', error.name);
+    console.error('Error stack:', error.stack);
+    setStatus(clipStatus, `Could not analyze this clip: ${error.message}. Check browser console.`, 'warning');
   } finally {
     button.disabled = false;
   }
@@ -549,60 +392,18 @@ document.querySelector('#searchForm').addEventListener('submit', async event => 
   }
 });
 
-async function connectionChanged(message) {
-  if (liveActive || liveSessionId) await stopLive({ message });
-  apiOnline = false;
-  failedChecks = 0;
+apiUrlInput.addEventListener('change', async () => {
+  if (liveActive || liveSessionId) await stopLive({ message: 'API address changed. Start live tracking again to use the new address.' });
   await checkApi();
-}
-
-apiUrlInput.addEventListener('change', () => {
-  restoreKey();
-  void connectionChanged('API address changed. Start live tracking again to use the new address.');
 });
 
-apiKeyInput.addEventListener('change', () => {
-  rememberConnection();
-  apiOnline = false;
-  void checkApi();
-});
-
-document.querySelector('#copyLinkBtn').addEventListener('click', async () => {
-  let link;
-  try {
-    const params = new URLSearchParams({ api: getApiBase() });
-    const key = apiKeyInput.value.trim();
-    if (key) params.set('key', key);
-    link = `${location.origin}${location.pathname}#${params}`;
-  } catch (error) {
-    setApiStatus(false, 'Invalid API address', error.message);
-    return;
-  }
-  try {
-    await navigator.clipboard.writeText(link);
-    apiHint.textContent = 'Device link copied. It contains your API key: share it privately, only with your own devices.';
-  } catch {
-    window.prompt('Copy this private device link (it contains your API key):', link);
-  }
-});
-
-document.querySelector('#forgetKeyBtn').addEventListener('click', () => {
-  apiKeyInput.value = '';
-  rememberConnection();
-  void connectionChanged('API key removed from this device.');
-});
-
-window.addEventListener('hashchange', () => {
-  if (applySetupLink()) void connectionChanged('Device link applied. Start live tracking again.');
-});
+apiKeyInput.addEventListener('change', () => { void checkApi(); });
 
 checkApi();
+setInterval(() => {
+  if (document.visibilityState === 'visible') void checkApi();
+}, 15000);
 window.addEventListener('online', () => { void checkApi(); });
-window.addEventListener('offline', () => {
-  apiOnline = false;
-  setApiStatus(false, 'This device is offline', 'It reconnects automatically when the network returns.');
-});
-window.addEventListener('pageshow', () => { void checkApi(); });
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') void checkApi();
 });
